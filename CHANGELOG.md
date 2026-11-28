@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 1.3 - 2026-11-28
+
+### Fixed
+
+- Fixed the game freezing when opening the NPC browser, the NPC editor or the Loot, Skinning and Quest tabs with many tracked NPCs.
+- Fixed tooltips and the GUI showing only an item number for items the client had not cached. Missing items are now requested from the server and shown as "loading..." until their names arrive.
+
+### Added
+
+- Added pages to the NPC browser, showing 25 NPCs per page.
+- Added a language setting with English and Danish for the GUI, tooltips, options panel, minimap button and chat messages. English is the default; choose the language in the Settings tab or the options panel.
+
+### Changed
+
+- The NPC browser search now waits until you stop typing before updating the list.
+- Quest-item drop rates are now based on kills made while the item was still needed for an active quest objective, instead of all kills. Tooltips and the Quest tab show these kills.
+
+### Compatibility
+
+- Quest items now save the number of kills made while the quest was active. Existing quest items keep using all kills until such a kill is recorded. Tracking for a new quest item starts with its first drop.
+
 ## 1.2 - 2026-11-16
 
 ### Changed

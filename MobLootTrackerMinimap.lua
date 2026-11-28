@@ -1,6 +1,7 @@
 -- MobLootTrackerMinimap.lua – stabil minimap-knap med Ace3 + LibDBIcon
 
 local addon = MobLootTracker
+local L = addon.L
 local icon  = LibStub("LibDBIcon-1.0")
 local LDB   = LibStub("LibDataBroker-1.1"):NewDataObject("MobLootTracker", {
     type = "launcher",
@@ -17,8 +18,8 @@ local LDB   = LibStub("LibDataBroker-1.1"):NewDataObject("MobLootTracker", {
 
     OnTooltipShow = function(tooltip)
         tooltip:AddLine("MobLootTracker")
-        tooltip:AddLine("Left-click: Open window")
-        tooltip:AddLine("Right-click: Minimap options")
+        tooltip:AddLine(L["Left-click: Open window"])
+        tooltip:AddLine(L["Right-click: Minimap options"])
     end,
 })
 
@@ -36,12 +37,12 @@ function addon:OpenMinimapMenu()
             notCheckable = true,
         },
         {
-            text = "Open Window",
+            text = L["Open Window"],
             notCheckable = true,
             func = function() addon:ShowGUI() end,
         },
         {
-            text = "Hide Minimap Icon",
+            text = L["Hide Minimap Icon"],
             notCheckable = true,
             func = function()
                 minimapDB.hide = true
@@ -49,7 +50,7 @@ function addon:OpenMinimapMenu()
             end,
         },
         {
-            text = "Reset Position",
+            text = L["Reset Position"],
             notCheckable = true,
             func = function()
                 minimapDB.minimapPos = 220

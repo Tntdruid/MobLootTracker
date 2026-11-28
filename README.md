@@ -15,6 +15,7 @@ MobLootTracker er en letvægts World of Warcraft-addon til **WoW 3.3.5a** og **A
 - Virker med bag- og inventory-tooltips
 - Gemmer data i WoW SavedVariables
 - Indeholder en enkel oversigt via `/mlt`
+- Kan vises på engelsk eller dansk (vælg sprog under Indstillinger)
 
 ### Sådan virker det
 
@@ -54,6 +55,7 @@ MobLootTracker is a lightweight World of Warcraft addon for **WoW 3.3.5a** and *
 - Works with bag and inventory tooltips
 - Stores data in WoW SavedVariables
 - Includes a simple overview opened with `/mlt`
+- Available in English and Danish (choose the language in Settings)
 
 ### How it works
 

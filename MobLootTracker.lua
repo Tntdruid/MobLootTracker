@@ -107,6 +107,194 @@ function MobLootTracker:MigrateSkinCounts(db)
     return migrated
 end
 
+-- Quest items only drop while their objective is active, so their rate is based on
+-- kills made while the item was still needed. Items tracked before this existed
+-- (no eligible counter yet) fall back to all kills.
+function MobLootTracker:GetQuestRateBasis(npcData, itemData)
+    local eligible = tonumber(itemData and itemData.eligible) or 0
+    if eligible > 0 then
+        return tonumber(itemData.eligibleCount) or 0, eligible
+    end
+    return tonumber(itemData and itemData.count) or 0, npcData and tonumber(npcData.kills) or 0
+end
+
+-- Names of quest items the player still needs, read from the quest log objectives
+-- ("Item Name: 3/8"). Finished objectives are skipped because the item no longer drops.
+function MobLootTracker:GetNeededQuestItemNames()
+    local needed = {}
+    if not GetNumQuestLogEntries or not GetQuestLogLeaderBoard or not GetNumQuestLeaderBoards then
+        return needed
+    end
+
+    for questIndex = 1, (GetNumQuestLogEntries() or 0) do
+        local isHeader = select(5, GetQuestLogTitle(questIndex))
+        if not isHeader then
+            for objective = 1, (GetNumQuestLeaderBoards(questIndex) or 0) do
+                local text, objectiveType, finished = GetQuestLogLeaderBoard(objective, questIndex)
+                if objectiveType == "item" and not finished and text then
+                    local name = text:match("^(.-):%s*%d+%s*/%s*%d+")
+                    if name and name ~= "" then
+                        needed[name] = true
+                    end
+                end
+            end
+        end
+    end
+    return needed
+end
+
+function MobLootTracker:CountEligibleQuestKill(npcData)
+    if not npcData or not npcData.quest or not next(npcData.quest) then
+        return
+    end
+
+    local needed = self:GetNeededQuestItemNames()
+    if not next(needed) then
+        return
+    end
+
+    for itemID, itemData in pairs(npcData.quest) do
+        local name = GetItemInfo(itemID)
+        if name and needed[name] then
+            if itemData.eligible == nil then
+                itemData.eligibleCount = 0
+            end
+            itemData.eligible = (itemData.eligible or 0) + 1
+        end
+    end
+end
+
+---------------------------------------------------------
+-- ITEM CACHE
+-- GetItemInfo returns nil for items the client has not seen this session.
+-- Setting a hidden tooltip to the item link asks the server for the data;
+-- 3.3.5a has no GET_ITEM_INFO_RECEIVED event, so arrivals are polled.
+---------------------------------------------------------
+local ITEM_QUERIES_PER_TICK = 3
+local ITEM_QUERY_INTERVAL = 0.1
+local ITEM_QUERY_TIMEOUT = 10
+local ITEM_QUERY_RETRY_DELAY = 60
+
+local itemQueryTooltip = nil
+local itemQueryQueue = {}
+local itemQueryQueued = {}
+local itemQueryWaiting = {}
+local itemQueryFailedAt = {}
+local itemQueryFrame = CreateFrame("Frame")
+itemQueryFrame:Hide()
+
+local function SendItemQuery(itemID)
+    if not itemQueryTooltip then
+        itemQueryTooltip = CreateFrame("GameTooltip", "MobLootTrackerItemQueryTooltip", UIParent, "GameTooltipTemplate")
+    end
+    itemQueryTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+    itemQueryTooltip:SetHyperlink("item:" .. itemID .. ":0:0:0:0:0:0:0")
+    itemQueryTooltip:Hide()
+end
+
+local elapsedSinceQuery = 0
+itemQueryFrame:SetScript("OnUpdate", function(frame, elapsed)
+    elapsedSinceQuery = elapsedSinceQuery + elapsed
+    if elapsedSinceQuery < ITEM_QUERY_INTERVAL then
+        return
+    end
+    elapsedSinceQuery = 0
+
+    local now = GetTime()
+    local received = false
+
+    for itemID, sentAt in pairs(itemQueryWaiting) do
+        if GetItemInfo(itemID) then
+            itemQueryWaiting[itemID] = nil
+            received = true
+        elseif now - sentAt > ITEM_QUERY_TIMEOUT then
+            itemQueryWaiting[itemID] = nil
+            itemQueryFailedAt[itemID] = now
+        end
+    end
+
+    local sent = 0
+    while sent < ITEM_QUERIES_PER_TICK and #itemQueryQueue > 0 do
+        local itemID = table.remove(itemQueryQueue, 1)
+        itemQueryQueued[itemID] = nil
+        if GetItemInfo(itemID) then
+            received = true
+        else
+            SendItemQuery(itemID)
+            itemQueryWaiting[itemID] = now
+            sent = sent + 1
+        end
+    end
+
+    if received then
+        MobLootTracker:OnItemInfoReceived()
+    end
+
+    if #itemQueryQueue == 0 and not next(itemQueryWaiting) then
+        frame:Hide()
+    end
+end)
+
+function MobLootTracker:RequestItemInfo(itemID)
+    itemID = tonumber(itemID)
+    if not itemID or itemQueryQueued[itemID] or itemQueryWaiting[itemID] or GetItemInfo(itemID) then
+        return
+    end
+    local failedAt = itemQueryFailedAt[itemID]
+    if failedAt and GetTime() - failedAt < ITEM_QUERY_RETRY_DELAY then
+        return
+    end
+
+    itemQueryQueued[itemID] = true
+    itemQueryQueue[#itemQueryQueue + 1] = itemID
+    itemQueryFrame:Show()
+end
+
+-- Returns the item name and quality, or nil while the item is being fetched from the server.
+function MobLootTracker:GetItemName(itemID)
+    local name, _, quality = GetItemInfo(itemID)
+    if name then
+        return name, quality
+    end
+    self:RequestItemInfo(itemID)
+    return nil
+end
+
+function MobLootTracker:GetItemDisplayName(itemID)
+    local name, quality = self:GetItemName(itemID)
+    if not name then
+        return "|cff999999" .. string.format(self.L["Item %d (loading...)"], itemID) .. "|r"
+    end
+    local color = GetItemQualityColor and select(4, GetItemQualityColor(quality or 1)) or "|cffffffff"
+    return (color or "|cffffffff") .. name .. "|r"
+end
+
+function MobLootTracker:PrefetchItemInfo()
+    for _, npcData in pairs(self:GetDB()) do
+        if type(npcData) == "table" then
+            for _, bucketName in ipairs({ "items", "skinning", "quest" }) do
+                for itemID in pairs(npcData[bucketName] or {}) do
+                    self:RequestItemInfo(itemID)
+                end
+            end
+        end
+    end
+end
+
+-- Rebuild what is on screen once missing item names have arrived.
+function MobLootTracker:OnItemInfoReceived()
+    if GameTooltip and GameTooltip:IsShown() then
+        local _, unit = GameTooltip:GetUnit()
+        if unit and UnitExists(unit) then
+            GameTooltip:SetUnit(unit)
+        end
+    end
+
+    if self.RefreshGUIItemNames then
+        self:RefreshGUIItemNames()
+    end
+end
+
 function MobLootTracker:FormatMoney(copper)
     local totalCopper = math.max(0, math.floor(tonumber(copper) or 0))
     local gold = math.floor(totalCopper / 10000)
@@ -139,10 +327,11 @@ local defaults = {
     profile = {
         debugMode      = false,
         showNPCID      = false,
-        showMobName    = true,
+        showMobName    = false,
         maxItemSources = 8,
         enableSkinning = true,
         enableQuestItems = true,
+        language = "en",
     },
     global = {
         MobLootDB = {},
@@ -280,44 +469,49 @@ function MobLootTracker:OnInitialize()
     -- at login it would move genuine leather drops into skinning every time.
     self:MigrateSkinCounts(SafeDB())
 
-    self:Print("MobLootTracker loaded.")
+    self:Print(self.L["MobLootTracker loaded."])
+end
+
+function MobLootTracker:OnEnable()
+    -- Fetch names of tracked items the client has not cached yet, so tooltips show names.
+    self:PrefetchItemInfo()
 end
 
 function MobLootTracker:RepairLootCommand()
     local movedCount = self:RepairLootCategories()
-    self:Print("Loot categories repaired: " .. movedCount .. " item entries moved to Skinning.")
+    self:Print(string.format(self.L["Loot categories repaired: %d item entries moved to Skinning."], movedCount))
 end
 
 function MobLootTracker:DeleteNPCCommand(input)
     local npcIDText, confirmation = tostring(input or ""):match("^%s*(%d+)%s*(%S*)%s*$")
     local npcID = tonumber(npcIDText)
     if not npcID or npcID < 1 then
-        self:Print("Usage: /mltdelete <NPC ID> [confirm]")
+        self:Print(self.L["Usage: /mltdelete <NPC ID> [confirm]"])
         return
     end
 
     local db = SafeDB()
     if not db then
-        self:Print("NPC database is unavailable.")
+        self:Print(self.L["NPC database is unavailable."])
         return
     end
 
     local npcData = db[npcID] or db[npcIDText]
     if not npcData then
-        self:Print("No saved data found for NPC ID " .. npcID .. ".")
+        self:Print(string.format(self.L["No saved data found for NPC ID %d."], npcID))
         return
     end
 
     local npcName = type(npcData) == "table" and npcData.name or nil
     if confirmation ~= "confirm" then
-        self:Print("This will delete all saved data for " .. (npcName or "NPC") .. " (ID " .. npcID .. ").")
-        self:Print("Run /mltdelete " .. npcID .. " confirm to confirm.")
+        self:Print(string.format(self.L["This will delete all saved data for %s (ID %d)."], npcName or "NPC", npcID))
+        self:Print(string.format(self.L["Run /mltdelete %d confirm to confirm."], npcID))
         return
     end
 
     db[npcID] = nil
     db[npcIDText] = nil
-    self:Print("Deleted saved data for " .. (npcName or "NPC") .. " (ID " .. npcID .. ").")
+    self:Print(string.format(self.L["Deleted saved data for %s (ID %d)."], npcName or "NPC", npcID))
 end
 
 ---------------------------------------------------------
@@ -417,6 +611,7 @@ function MobLootTracker:COMBAT_LOG_EVENT_UNFILTERED(_, ...)
                 db[npcID].name = db[npcID].name or ("NPC " .. npcID)
             end
             db[npcID].kills = (db[npcID].kills or 0) + 1
+            self:CountEligibleQuestKill(db[npcID])
         end
     end
 end
@@ -567,8 +762,23 @@ function MobLootTracker:LOOT_OPENED()
                         or (category == "quest" and npcData.quest)
                         or npcData.items
 
+                    local isNewEntry = bucket[itemID] == nil
                     bucket[itemID] = bucket[itemID] or { count = 0 }
                     bucket[itemID].count = bucket[itemID].count + 1
+
+                    if category == "quest" then
+                        local questData = bucket[itemID]
+                        if isNewEntry then
+                            -- First drop: the kill came before the item was known for this NPC.
+                            questData.eligible = 1
+                            questData.eligibleCount = 1
+                        elseif questData.eligible ~= nil then
+                            questData.eligibleCount = (questData.eligibleCount or 0) + 1
+                            if questData.eligibleCount > questData.eligible then
+                                questData.eligible = questData.eligibleCount
+                            end
+                        end
+                    end
 
                     if category == "skinning" then
                         local skinKey = guid .. ":" .. generation .. ":skinned"

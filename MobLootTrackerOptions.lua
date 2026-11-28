@@ -3,6 +3,12 @@
 local MobLootTracker = LibStub("AceAddon-3.0"):GetAddon("MobLootTracker")
 local AceConfig = LibStub("AceConfig-3.0")
 local AceConfigDialog = LibStub("AceConfigDialog-3.0")
+local L = MobLootTracker.L
+
+-- AceConfig reads names through functions, so a language switch shows up at once.
+local function T(key)
+    return function() return L[key] end
+end
 
 ---------------------------------------------------------
 -- Options table (AceConfig)
@@ -14,46 +20,56 @@ local options = {
 
         general = {
             type = "group",
-            name = "Generelt",
+            name = T("General"),
             order = 1,
             args = {
 
+                language = {
+                    type = "select",
+                    name = T("Language"),
+                    desc = T("Language of the addon's texts"),
+                    order = 0,
+                    values = function() return MobLootTracker.LANGUAGE_NAMES end,
+                    get = function() return MobLootTracker:GetSetting("language") or "en" end,
+                    set = function(_, val) MobLootTracker:SetLanguage(val) end,
+                },
+
                 showNPCID = {
                     type = "toggle",
-                    name = "Vis NPCID i tooltip",
-                    desc = "Vis NPCID når du mouseover en NPC",
+                    name = T("Show Mob ID in Tooltip"),
+                    desc = T("Show the NPC ID when you hover an NPC"),
                     get = function() return MobLootTracker:GetSetting("showNPCID") end,
                     set = function(_, val) MobLootTracker:SetSetting("showNPCID", val) end,
                 },
 
                 showMobName = {
                     type = "toggle",
-                    name = "Vis mob-navn i tooltip",
-                    desc = "Vis MobLootTracker-navnet over loot-oplysningerne",
+                    name = T("Show MobLootTracker mob name in Tooltip"),
+                    desc = T("Show the MobLootTracker name above the loot information"),
                     get = function() return MobLootTracker:GetSetting("showMobName") ~= false end,
                     set = function(_, val) MobLootTracker:SetSetting("showMobName", val) end,
                 },
 
                 showItemColors = {
                     type = "toggle",
-                    name = "Item-farver",
-                    desc = "Vis item quality farver i tooltip",
+                    name = T("Item colors"),
+                    desc = T("Show item quality colors in tooltips"),
                     get = function() return MobLootTracker:GetSetting("showItemColors") end,
                     set = function(_, val) MobLootTracker:SetSetting("showItemColors", val) end,
                 },
 
                 showDropRates = {
                     type = "toggle",
-                    name = "Droprates",
-                    desc = "Vis droprates i tooltip",
+                    name = T("Drop rates"),
+                    desc = T("Show drop rates in tooltips"),
                     get = function() return MobLootTracker:GetSetting("showDropRates") end,
                     set = function(_, val) MobLootTracker:SetSetting("showDropRates", val) end,
                 },
 
                 maxItemSources = {
                     type = "range",
-                    name = "Antal kilder i item-tooltip",
-                    desc = "Hvor mange af de bedste kilder der vises pr. kategori. Hold Shift for at se alle.",
+                    name = T("Sources in item tooltip"),
+                    desc = T("How many of the best sources are shown per category. Hold Shift to show all."),
                     min = 1,
                     max = 40,
                     step = 1,
@@ -63,8 +79,8 @@ local options = {
 
                 debugMode = {
                     type = "toggle",
-                    name = "Debug mode",
-                    desc = "Vis debug beskeder i chat",
+                    name = T("Debug mode"),
+                    desc = T("Show debug messages in chat"),
                     get = function() return MobLootTracker:GetSetting("debugMode") end,
                     set = function(_, val) MobLootTracker:SetSetting("debugMode", val) end,
                 },
@@ -73,34 +89,34 @@ local options = {
 
         skinning = {
             type = "group",
-            name = "Skinning",
+            name = T("Skinning"),
             order = 2,
             args = {
 
                 enableSkinning = {
                     type = "toggle",
-                    name = "Aktiver skinning-tracking",
-                    desc = "Track skinning drops separat fra loot",
+                    name = T("Enable Skinning Tracking"),
+                    desc = T("Track skinning loot separately from regular loot"),
                     get = function() return MobLootTracker:GetSetting("enableSkinning") end,
                     set = function(_, val) MobLootTracker:SetSetting("enableSkinning", val) end,
                 },
 
                 skinningInfo = {
                     type = "description",
-                    name = "Skinning-droprate er baseret på antal gange, mob'en er blevet flået (skins), ikke på kills.",
+                    name = T("The skinning drop rate is based on how many times an NPC was skinned, not on kills."),
                 },
             },
         },
 
         quest = {
             type = "group",
-            name = "Quest items",
+            name = T("Quest items"),
             order = 3,
             args = {
                 enableQuestItems = {
                     type = "toggle",
-                    name = "Aktiver quest-item tracking",
-                    desc = "Track quest items separat fra almindeligt loot",
+                    name = T("Enable quest item tracking"),
+                    desc = T("Track quest items separately from regular loot"),
                     get = function() return MobLootTracker:GetSetting("enableQuestItems") end,
                     set = function(_, val) MobLootTracker:SetSetting("enableQuestItems", val) end,
                 },
@@ -115,8 +131,8 @@ local options = {
 
                 enableMinimap = {
                     type = "toggle",
-                    name = "Minimap-knap",
-                    desc = "Vis MobLootTracker-knap på minimap",
+                    name = T("Minimap button"),
+                    desc = T("Show the MobLootTracker button on the minimap"),
                     get = function() return MobLootTracker:GetSetting("enableMinimap") end,
                     set = function(_, val) MobLootTracker:SetSetting("enableMinimap", val) end,
                 },
@@ -131,17 +147,17 @@ local options = {
 
                 clearDB = {
                     type = "execute",
-                    name = "Ryd database",
-                    desc = "Slet alle loot- og skinning-data",
+                    name = T("Clear database"),
+                    desc = T("Delete all loot and skinning data"),
                     func = function()
                         MobLootTracker.db.global.MobLootDB = {}
-                        print("MobLootTracker: Database ryddet.")
+                        MobLootTracker:Print(L["All loot data has been reset."])
                     end,
                 },
 
                 statsHeader = {
                     type = "header",
-                    name = "Database statistik",
+                    name = T("Database statistics"),
                 },
 
                 stats = {
@@ -161,7 +177,7 @@ local options = {
                         end
 
                         return string.format(
-                            "Mobs: %d\nLoot-items: %d\nSkinning-items: %d\nQuest-items: %d",
+                            L["Mobs: %d\nLoot items: %d\nSkinning items: %d\nQuest items: %d"],
                             mobs, items, skins, quests
                         )
                     end,

@@ -19,26 +19,49 @@ local function ResolveNPCIDFromGUID(guid)
     return entryHex and tonumber(entryHex, 16) or nil
 end
 
+local L = MobLootTracker.L
+
+local MARKER_KEYS = {
+    "Known Drops:",
+    "Skinning: %d skins",
+    "Quest items:",
+    "MobLootTracker sources",
+    "Drops from:",
+    "Skinning sources:",
+    "Quest item sources:",
+    "Money looted: %s",
+    "Zone: %s",
+}
+
+-- Text before the first format placeholder, in every language, so a tooltip built
+-- before a language switch is still recognised.
+local function GetMarkers()
+    local markers = { "MobLootTracker" }
+    for _, key in ipairs(MARKER_KEYS) do
+        for _, text in ipairs(MobLootTracker:GetAllTranslations(key)) do
+            local prefix = text:match("^(.-)%%") or text
+            if prefix ~= "" then
+                markers[#markers + 1] = prefix
+            end
+        end
+    end
+    return markers
+end
+
 local function TooltipHasMobLootLines(tooltip)
     if not tooltip or not tooltip.NumLines then
         return false
     end
 
+    local markers = GetMarkers()
     for i = 1, tooltip:NumLines() do
         local line = _G["GameTooltipTextLeft" .. i]
         if line then
             local text = line:GetText() or ""
-            if text:find("Known Drops", 1, true)
-                or text:find("Skinning:", 1, true)
-                or text:find("Quest items:", 1, true)
-                or text:find("Skinning sources:", 1, true)
-                or text:find("Quest item sources:", 1, true)
-                or text:find("Drops from:", 1, true)
-                or text:find("Money looted:", 1, true)
-                or text:find("MobLootTracker", 1, true)
-                or text:find("Zone:", 1, true)
-            then
-                return true
+            for _, marker in ipairs(markers) do
+                if text:find(marker, 1, true) then
+                    return true
+                end
             end
         end
     end
@@ -83,7 +106,7 @@ local function AddSourceSection(tooltip, title, r, g, b, list, limit)
         return
     end
 
-    tooltip:AddLine(title, r, g, b)
+    tooltip:AddLine(L[title], r, g, b)
 
     local shown = limit and math.min(limit, #list) or #list
     for i = 1, shown do
@@ -100,7 +123,7 @@ local function AddSourceSection(tooltip, title, r, g, b, list, limit)
     end
 
     if shown < #list then
-        tooltip:AddLine(string.format("  +%d more (hold Shift to show all)", #list - shown), 0.6, 0.6, 0.6)
+        tooltip:AddLine(string.format(L["  +%d more (hold Shift to show all)"], #list - shown), 0.6, 0.6, 0.6)
     end
 end
 
@@ -136,10 +159,11 @@ local function GetTrackedItemSources(itemID)
 
             local questData = npcData.quest and npcData.quest[itemID]
             if questData then
+                local questCount, questKills = MobLootTracker:GetQuestRateBasis(npcData, questData)
                 sources.quest[#sources.quest + 1] = {
                     name = npcData.name or ("NPC " .. npcID),
-                    count = questData.count or 0,
-                    kills = npcData.kills or 0,
+                    count = questCount,
+                    kills = questKills,
                     kind = "quest",
                 }
             end
@@ -190,7 +214,7 @@ local function AddUnitLootToTooltip(tooltip, unit)
     end
 
     if MobLootTracker:GetSetting("showNPCID") then
-        tooltip:AddLine("Mob ID: " .. tostring(npcID), 0.7, 0.9, 1)
+        tooltip:AddLine(string.format(L["Mob ID: %d"], npcID), 0.7, 0.9, 1)
     end
 
     if next(npcData.zones) then
@@ -199,27 +223,24 @@ local function AddUnitLootToTooltip(tooltip, unit)
             zones = zones .. zone .. ", "
         end
         zones = zones:gsub(", $", "")
-        tooltip:AddLine("Zone: " .. zones, 0.7, 0.9, 1)
+        tooltip:AddLine(string.format(L["Zone: %s"], zones), 0.7, 0.9, 1)
     end
 
-    tooltip:AddLine("Kills: " .. tostring(npcData.kills), 0.7, 1, 0.7)
+    tooltip:AddLine(string.format(L["Kills: %d"], npcData.kills), 0.7, 1, 0.7)
 
     if npcData.money > 0 then
-        tooltip:AddLine("Money looted: " .. MobLootTracker:FormatMoney(npcData.money), 1, 0.82, 0)
+        tooltip:AddLine(string.format(L["Money looted: %s"], MobLootTracker:FormatMoney(npcData.money)), 1, 0.82, 0)
     end
 
     if next(npcData.items) then
-        tooltip:AddLine("Known Drops:", 0.8, 0.8, 0.2)
+        tooltip:AddLine(L["Known Drops:"], 0.8, 0.8, 0.2)
         for itemID, data in pairs(npcData.items) do
-            local itemName = GetItemInfo(itemID)
-            local rarity = select(3, GetItemInfo(itemID)) or 1
-            local color = select(4, GetItemQualityColor(rarity))
+            local displayName = MobLootTracker:GetItemDisplayName(itemID)
             local rate = npcData.kills > 0 and (data.count / npcData.kills * 100) or 0
 
             tooltip:AddLine(string.format(
-                "  %s%s|r x%d (%.1f%%)",
-                color or "|cffffffff",
-                itemName or ("Item " .. itemID),
+                "  %s x%d (%.1f%%)",
+                displayName,
                 data.count,
                 rate
             ))
@@ -228,17 +249,14 @@ local function AddUnitLootToTooltip(tooltip, unit)
 
     if next(npcData.skinning) then
         local skins = MobLootTracker:GetSkinCount(npcData)
-        tooltip:AddLine(string.format("Skinning: %d skins", skins), 0.8, 0.6, 0.2)
+        tooltip:AddLine(string.format(L["Skinning: %d skins"], skins), 0.8, 0.6, 0.2)
         for itemID, data in pairs(npcData.skinning) do
-            local itemName = GetItemInfo(itemID)
-            local rarity = select(3, GetItemInfo(itemID)) or 1
-            local color = select(4, GetItemQualityColor(rarity))
+            local displayName = MobLootTracker:GetItemDisplayName(itemID)
             local rate = skins > 0 and (data.count / skins * 100) or 0
 
             tooltip:AddLine(string.format(
-                "  %s%s|r x%d (%.1f%%)",
-                color or "|cffffffff",
-                itemName or ("Item " .. itemID),
+                "  %s x%d (%.1f%%)",
+                displayName,
                 data.count,
                 rate
             ))
@@ -246,17 +264,15 @@ local function AddUnitLootToTooltip(tooltip, unit)
     end
 
     if next(npcData.quest) then
-        tooltip:AddLine("Quest items:", 0.5, 0.8, 1)
+        tooltip:AddLine(L["Quest items:"], 0.5, 0.8, 1)
         for itemID, data in pairs(npcData.quest) do
-            local itemName = GetItemInfo(itemID)
-            local rarity = select(3, GetItemInfo(itemID)) or 1
-            local color = select(4, GetItemQualityColor(rarity))
-            local rate = npcData.kills > 0 and (data.count / npcData.kills * 100) or 0
+            local displayName = MobLootTracker:GetItemDisplayName(itemID)
+            local rateCount, rateKills = MobLootTracker:GetQuestRateBasis(npcData, data)
+            local rate = rateKills > 0 and (rateCount / rateKills * 100) or 0
 
             tooltip:AddLine(string.format(
-                "  %s%s|r x%d (%.1f%%)",
-                color or "|cffffffff",
-                itemName or ("Item " .. itemID),
+                "  %s x%d (%.1f%%)",
+                displayName,
                 data.count,
                 rate
             ))
@@ -278,7 +294,7 @@ local function AddItemSourceToTooltip(tooltip, itemID)
         return
     end
 
-    tooltip:AddLine("MobLootTracker sources", 0.8, 0.8, 0.2)
+    tooltip:AddLine(L["MobLootTracker sources"], 0.8, 0.8, 0.2)
 
     local limit
     if not IsShiftKeyDown() then
