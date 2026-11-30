@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 1.4 - 2026-11-30
+
+### Fixed
+
+- Fixed kills not being counted, and NPCs being saved as "NPC <ID>" without a drop rate, when a pet, totem or guardian landed the killing blow. Looting a corpse now counts the kill if the combat log did not report it. Gathering from a corpse does not count as a kill.
+- NPCs saved as "NPC <ID>" get their real name the next time you loot or hover them.
+- Fixed kills being missed when the combat log reported no killer from your group. A mob that you, your group, or your pets, totems and guardians attacked now counts as a kill when it dies, also when it has no loot.
+- The NPC tooltip no longer shows 0.0% for drops of an NPC without recorded kills; it shows only the count.
+
+### Compatibility
+
+- NPCs with looted items but fewer kills than their most-looted item have their kill count raised to that item count once at login.
+
 ## 1.3 - 2026-11-28
 
 ### Fixed

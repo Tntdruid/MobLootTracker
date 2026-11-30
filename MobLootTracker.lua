@@ -468,6 +468,7 @@ function MobLootTracker:OnInitialize()
     -- RepairLootCategories is list-based, so it only runs on demand (/mltfixloot):
     -- at login it would move genuine leather drops into skinning every time.
     self:MigrateSkinCounts(SafeDB())
+    self:RepairMissingKills()
 
     self:Print(self.L["MobLootTracker loaded."])
 end
@@ -517,10 +518,64 @@ end
 ---------------------------------------------------------
 -- KILL TRACKING
 ---------------------------------------------------------
-local lastKillGUID = nil
-local lastKillTime = 0
 local processedDeaths = {}
 local lootGenerationByGUID = {}
+
+-- A death older than this belongs to an earlier life of a respawned mob with the same
+-- GUID. It matches how long looted items are remembered for duplicate checks.
+local CORPSE_LIFETIME = 600
+
+local function IsPlaceholderName(npcData, npcID)
+    return not npcData.name or npcData.name == "" or npcData.name == ("NPC " .. npcID)
+end
+
+local function RecordKill(npcID, guid, name)
+    local now = GetTime()
+    processedDeaths[guid] = now
+    lootGenerationByGUID[guid] = (lootGenerationByGUID[guid] or 0) + 1
+
+    local db = SafeDB()
+    if not db then
+        return
+    end
+
+    db[npcID] = db[npcID] or {
+        kills = 0,
+        items = {},
+        skinning = {},
+        quest = {},
+        zones = {},
+    }
+    local npcData = db[npcID]
+    if name and name ~= "" then
+        npcData.name = name
+    else
+        npcData.name = npcData.name or ("NPC " .. npcID)
+    end
+    npcData.kills = (npcData.kills or 0) + 1
+    MobLootTracker:CountEligibleQuestKill(npcData)
+end
+
+-- Entries created from loot alone have looted items but no kills. Each item is counted
+-- once per corpse, so the highest item count is a safe lower bound for the kills.
+function MobLootTracker:RepairMissingKills()
+    local repaired = 0
+    for _, npcData in pairs(SafeDB() or {}) do
+        if type(npcData) == "table" then
+            local minimum = 0
+            for _, bucketName in ipairs({ "items", "quest" }) do
+                for _, itemData in pairs(npcData[bucketName] or {}) do
+                    minimum = math.max(minimum, tonumber(itemData.count) or 0)
+                end
+            end
+            if (tonumber(npcData.kills) or 0) < minimum then
+                npcData.kills = minimum
+                repaired = repaired + 1
+            end
+        end
+    end
+    return repaired
+end
 
 local function IsPlayerOrGroupMemberGUID(guid)
     if not guid then
@@ -548,6 +603,40 @@ local function IsPlayerOrGroupMemberGUID(guid)
     return false
 end
 
+-- Combat log affiliation bits: the source is the player, a party member or a raid
+-- member, or something they own or control (pets, totems, guardians).
+local AFFILIATION_GROUP = 0x00000007
+
+-- NPC GUID -> last time the player or their group hit it. UNIT_DIED has no source on
+-- 3.3.5a, so a death only counts as a kill for mobs the group was fighting.
+local engagedNPCs = {}
+local ENGAGE_TIMEOUT = 300
+local nextEngagePrune = 0
+
+local function IsGroupSource(srcGUID, srcFlags)
+    if srcFlags and bit and bit.band(srcFlags, AFFILIATION_GROUP) ~= 0 then
+        return true
+    end
+    return IsPlayerOrGroupMemberGUID(srcGUID)
+end
+
+local function PruneEngagedNPCs(now)
+    if now < nextEngagePrune then
+        return
+    end
+    nextEngagePrune = now + 60
+    for guid, t in pairs(engagedNPCs) do
+        if now - t > ENGAGE_TIMEOUT then
+            engagedNPCs[guid] = nil
+        end
+    end
+end
+
+local KILL_EVENTS = {
+    PARTY_KILL = true,
+    SPELL_INSTAKILL = true,
+}
+
 function MobLootTracker:COMBAT_LOG_EVENT_UNFILTERED(_, ...)
     local info
     if _G.CombatLogGetCurrentEventInfo then
@@ -561,59 +650,53 @@ function MobLootTracker:COMBAT_LOG_EVENT_UNFILTERED(_, ...)
         return
     end
 
-    local srcGUID, dstGUID, dstName
+    local srcGUID, srcFlags, dstGUID, dstName
     if _G.CombatLogGetCurrentEventInfo then
-        srcGUID, dstGUID, dstName = info[4], info[8], info[9]
+        srcGUID, srcFlags, dstGUID, dstName = info[4], info[6], info[8], info[9]
     else
         -- 3.3.5a signature: timestamp, event, srcGUID, srcName, srcFlags, dstGUID, dstName, dstFlags
-        srcGUID, dstGUID, dstName = info[3], info[6], info[7]
+        srcGUID, srcFlags, dstGUID, dstName = info[3], info[5], info[6], info[7]
     end
 
-    if (subEvent == "UNIT_DIED" or subEvent == "PARTY_KILL" or subEvent == "SPELL_INSTAKILL") and dstGUID then
-        -- UNIT_DIED has no source on 3.3.5a, so PARTY_KILL supplies the killer GUID.
-        if not IsPlayerOrGroupMemberGUID(srcGUID) then
-            return
-        end
-
-        local npcID = ResolveNPCIDFromGUID(dstGUID)
-        if not npcID then
-            return
-        end
-
-        local now = GetTime()
-        if lastKillGUID == dstGUID and (now - lastKillTime) < 1 then
-            return
-        end
-
-        if processedDeaths[dstGUID] and (now - processedDeaths[dstGUID]) < 1 then
-            return
-        end
-
-        processedDeaths[dstGUID] = now
-        lootGenerationByGUID[dstGUID] = (lootGenerationByGUID[dstGUID] or 0) + 1
-        lastKillGUID = dstGUID
-        lastKillTime = now
-
-        local db = SafeDB()
-        if db then
-            db[npcID] = db[npcID] or {
-                kills = 0,
-                items = {},
-                skinning = {},
-                quest = {},
-                zones = {},
-            }
-            -- Name comes from the combat log (the actual victim), never from target/mouseover.
-            -- Overwriting also heals names that were saved wrongly by older versions.
-            if dstName and dstName ~= "" then
-                db[npcID].name = dstName
-            else
-                db[npcID].name = db[npcID].name or ("NPC " .. npcID)
-            end
-            db[npcID].kills = (db[npcID].kills or 0) + 1
-            self:CountEligibleQuestKill(db[npcID])
-        end
+    if not dstGUID then
+        return
     end
+
+    local npcID = ResolveNPCIDFromGUID(dstGUID)
+    if not npcID then
+        return
+    end
+
+    local now = GetTime()
+    local fromGroup = IsGroupSource(srcGUID, srcFlags)
+
+    local isKill = false
+    if subEvent == "UNIT_DIED" then
+        -- No source: count it only when the group was fighting this mob.
+        local engagedAt = engagedNPCs[dstGUID]
+        isKill = engagedAt ~= nil and (now - engagedAt) <= ENGAGE_TIMEOUT
+    elseif KILL_EVENTS[subEvent] then
+        isKill = fromGroup
+    elseif fromGroup and (subEvent:find("_DAMAGE$") or subEvent:find("_MISSED$")) then
+        -- Only attacks mark a mob as engaged; healing or buffing a friendly NPC does not.
+        engagedNPCs[dstGUID] = now
+        PruneEngagedNPCs(now)
+        return
+    end
+
+    if not isKill then
+        return
+    end
+
+    -- PARTY_KILL and UNIT_DIED both arrive for the same death; count it once.
+    engagedNPCs[dstGUID] = nil
+    if processedDeaths[dstGUID] and (now - processedDeaths[dstGUID]) < 5 then
+        return
+    end
+
+    -- Name comes from the combat log (the actual victim), never from target/mouseover.
+    -- Overwriting also heals names that were saved wrongly by older versions.
+    RecordKill(npcID, dstGUID, dstName)
 end
 
 ---------------------------------------------------------
@@ -642,6 +725,7 @@ local function EnsureLootNPCData(db, npcID)
 end
 
 local lastHoveredCorpseGUID = nil
+local lastHoveredCorpseName = nil
 local lastHoveredCorpseTime = 0
 
 function MobLootTracker:UPDATE_MOUSEOVER_UNIT()
@@ -652,6 +736,7 @@ function MobLootTracker:UPDATE_MOUSEOVER_UNIT()
     local guid = UnitGUID("mouseover")
     if ResolveNPCIDFromGUID(guid) then
         lastHoveredCorpseGUID = guid
+        lastHoveredCorpseName = UnitName("mouseover")
         lastHoveredCorpseTime = GetTime()
     end
 end
@@ -661,14 +746,14 @@ local function GetLootCorpse()
         local guid = UnitGUID("mouseover")
         local npcID = ResolveNPCIDFromGUID(guid)
         if npcID then
-            return npcID, guid
+            return npcID, guid, UnitName("mouseover")
         end
     end
 
     if lastHoveredCorpseGUID and (GetTime() - lastHoveredCorpseTime) <= 5 then
         local npcID = ResolveNPCIDFromGUID(lastHoveredCorpseGUID)
         if npcID then
-            return npcID, lastHoveredCorpseGUID
+            return npcID, lastHoveredCorpseGUID, lastHoveredCorpseName
         end
     end
 
@@ -716,7 +801,7 @@ function MobLootTracker:LOOT_OPENED()
         return
     end
 
-    local npcID, guid = GetLootCorpse()
+    local npcID, guid, corpseName = GetLootCorpse()
     if not npcID then
         if self:GetSetting("debugMode") then
             self:Print("Loot ignored: no dead mob under the mouse (node/chest/fishing?).")
@@ -724,10 +809,25 @@ function MobLootTracker:LOOT_OPENED()
         return
     end
 
-    local npcData = EnsureLootNPCData(db, npcID)
     local now = GetTime()
     local fromGathering = lastGatherCastTime ~= nil and (now - lastGatherCastTime) <= 3
     lastGatherCastTime = nil
+
+    -- Looting a corpse means you took part in the kill, even when the combat log did not
+    -- report it (killing blow by a pet, totem or guardian). Gathering is excluded, because
+    -- you can skin, mine or gather corpses other players killed.
+    local deathAt = processedDeaths[guid]
+    if not fromGathering and (not deathAt or now - deathAt > CORPSE_LIFETIME) then
+        if self:GetSetting("debugMode") then
+            self:Print("Kill not seen in the combat log; counted from loot.")
+        end
+        RecordKill(npcID, guid, corpseName)
+    end
+
+    local npcData = EnsureLootNPCData(db, npcID)
+    if corpseName and corpseName ~= "" and IsPlaceholderName(npcData, npcID) then
+        npcData.name = corpseName
+    end
     local seenNow = {}
     local hasCoin = false
     local debugMode = self:GetSetting("debugMode")

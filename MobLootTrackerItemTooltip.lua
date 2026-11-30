@@ -177,6 +177,14 @@ local function GetTrackedItemSources(itemID)
     return sources
 end
 
+-- "Name x3 (25.0%)"; without a sample (no kills or skins yet) only the count is shown.
+local function FormatItemLine(displayName, count, rateCount, rateTotal)
+    if not rateTotal or rateTotal <= 0 then
+        return string.format("  %s x%d", displayName, count)
+    end
+    return string.format("  %s x%d (%.1f%%)", displayName, count, rateCount / rateTotal * 100)
+end
+
 local function AddUnitLootToTooltip(tooltip, unit)
     if not unit or TooltipHasMobLootLines(tooltip) then
         return
@@ -209,6 +217,12 @@ local function AddUnitLootToTooltip(tooltip, unit)
     npcData.kills = npcData.kills or 0
     npcData.money = npcData.money or 0
 
+    -- Replace a placeholder name ("NPC 11622") saved from loot alone with the real name.
+    local unitName = UnitName(unit)
+    if unitName and unitName ~= "" and (not npcData.name or npcData.name == ("NPC " .. npcID)) then
+        npcData.name = unitName
+    end
+
     if MobLootTracker:GetSetting("showMobName") ~= false then
         tooltip:AddLine(npcData.name or ("NPC " .. npcID), 1, 0.9, 0.4)
     end
@@ -236,14 +250,9 @@ local function AddUnitLootToTooltip(tooltip, unit)
         tooltip:AddLine(L["Known Drops:"], 0.8, 0.8, 0.2)
         for itemID, data in pairs(npcData.items) do
             local displayName = MobLootTracker:GetItemDisplayName(itemID)
-            local rate = npcData.kills > 0 and (data.count / npcData.kills * 100) or 0
+            local line = FormatItemLine(displayName, data.count, data.count, npcData.kills)
 
-            tooltip:AddLine(string.format(
-                "  %s x%d (%.1f%%)",
-                displayName,
-                data.count,
-                rate
-            ))
+            tooltip:AddLine(line)
         end
     end
 
@@ -252,14 +261,9 @@ local function AddUnitLootToTooltip(tooltip, unit)
         tooltip:AddLine(string.format(L["Skinning: %d skins"], skins), 0.8, 0.6, 0.2)
         for itemID, data in pairs(npcData.skinning) do
             local displayName = MobLootTracker:GetItemDisplayName(itemID)
-            local rate = skins > 0 and (data.count / skins * 100) or 0
+            local line = FormatItemLine(displayName, data.count, data.count, skins)
 
-            tooltip:AddLine(string.format(
-                "  %s x%d (%.1f%%)",
-                displayName,
-                data.count,
-                rate
-            ))
+            tooltip:AddLine(line)
         end
     end
 
@@ -268,14 +272,9 @@ local function AddUnitLootToTooltip(tooltip, unit)
         for itemID, data in pairs(npcData.quest) do
             local displayName = MobLootTracker:GetItemDisplayName(itemID)
             local rateCount, rateKills = MobLootTracker:GetQuestRateBasis(npcData, data)
-            local rate = rateKills > 0 and (rateCount / rateKills * 100) or 0
+            local line = FormatItemLine(displayName, data.count, rateCount, rateKills)
 
-            tooltip:AddLine(string.format(
-                "  %s x%d (%.1f%%)",
-                displayName,
-                data.count,
-                rate
-            ))
+            tooltip:AddLine(line)
         end
     end
 end
